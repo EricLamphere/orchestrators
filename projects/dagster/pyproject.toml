@@ -20,6 +20,12 @@ dev = [
 [tool.uv.sources]
 retail-pipeline = { path = "../../shared", editable = true }
 
+[tool.uv]
+# Use uv's own CPython builds (they bundle a recent SQLite) instead of Homebrew's
+# Python, which links Homebrew's SQLite 3.51.0. That version deadlocked the
+# Dagster daemon's SQLite storage. See docs/troubleshooting.md.
+python-preference = "only-managed"
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"

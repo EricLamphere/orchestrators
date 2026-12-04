@@ -57,6 +57,18 @@ refresh: `task dbt -- <project> build --full-refresh` (or the Airflow
 
 ## Dagster
 
+- **A backfill sits at 0% / nothing launches / sensors and schedules stop
+  ticking.** Check the daemon: *Deployment → Daemons*. If every daemon's last
+  heartbeat is stuck at the same time, the daemon is hung. We hit a deadlock
+  in **SQLite 3.51.0**, the Homebrew `sqlite` that Homebrew's Python links
+  against. All daemon threads blocked in SQLite's file-locking code. Fix:
+  the projects now set `python-preference = "only-managed"` (Airflow:
+  `uv venv --managed-python`), so venvs use uv's own CPython builds, which bundle
+  a newer SQLite. If an older `.venv` still exists, delete it and run `task start`
+  to rebuild. Check with
+  `.venv/bin/python -c "import sqlite3; print(sqlite3.sqlite_version)"`.
+  (`brew upgrade sqlite` also fixes Homebrew's Python.) Backfills requested
+  while the daemon was hung are picked up automatically once it's healthy.
 - **dbt never runs after ingestion.** Check *Automation → retail_automation*
   is running and look at its evaluations. Eager conditions only react to
   updates that happen *after* the sensor starts evaluating.

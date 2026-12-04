@@ -33,9 +33,9 @@ tasks:
   setup:
     desc: Create .venv (Airflow) and .dbt-venv (dbt) if missing, and install/refresh dependencies
     cmds:
-      - test -x .venv/bin/python || uv venv --python 3.12 .venv
+      - test -x .venv/bin/python || uv venv --managed-python --python 3.12 .venv
       - uv pip install --quiet --python .venv -r requirements.txt --constraint {{.CONSTRAINTS}}
-      - test -x .dbt-venv/bin/python || uv venv --python 3.12 .dbt-venv
+      - test -x .dbt-venv/bin/python || uv venv --managed-python --python 3.12 .dbt-venv
       - uv pip install --quiet --python .dbt-venv -r requirements-dbt.txt
       - test -d ../../shared/dbt/dbt_packages || .dbt-venv/bin/dbt deps --project-dir ../../shared/dbt
 
