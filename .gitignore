@@ -1,0 +1,29 @@
+# virtualenvs
+.venv/
+.dbt-venv/
+
+# orchestrator state & data (all local, all regenerable)
+**/data/
+**/.run/
+projects/dagster/.dagster/*
+!projects/dagster/.dagster/dagster.yaml
+projects/prefect/.prefect/
+projects/airflow/.airflow/
+
+# python
+__pycache__/
+*.pyc
+.pytest_cache/
+.coverage
+htmlcov/
+
+# dbt
+shared/dbt/target/
+shared/dbt/logs/
+shared/dbt/dbt_packages/
+
+# task
+.task/
+
+.DS_Store
+.vscode/mcp.json

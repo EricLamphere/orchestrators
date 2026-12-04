@@ -1,0 +1,76 @@
+# Root tasks. Each project also has its own Taskfile; from here you can call
+# them as `task dagster:start`, `task prefect:logs`, `task airflow:test`, ...
+version: "3"
+
+includes:
+  dagster:
+    taskfile: projects/dagster/Taskfile.yml
+    dir: projects/dagster
+  prefect:
+    taskfile: projects/prefect/Taskfile.yml
+    dir: projects/prefect
+  airflow:
+    taskfile: projects/airflow/Taskfile.yml
+    dir: projects/airflow
+
+tasks:
+  default:
+    cmds:
+      - task --list
+
+  start:
+    desc: Start all three orchestrators (Dagster :3000, Prefect :4200, Airflow :8085)
+    cmds:
+      - task: dagster:start
+      - task: prefect:start
+      - task: airflow:start
+
+  stop:
+    desc: Stop all three orchestrators
+    cmds:
+      - task: dagster:stop
+      - task: prefect:stop
+      - task: airflow:stop
+
+  status:
+    desc: Show which orchestrator processes are running
+    cmds:
+      - task: dagster:status
+      - task: prefect:status
+      - task: airflow:status
+
+  shared:test:
+    desc: Test the shared retail_pipeline package
+    dir: shared
+    cmds:
+      - uv run pytest {{.CLI_ARGS}}
+
+  test:
+    desc: Run every test suite (shared + all three projects)
+    cmds:
+      - task: shared:test
+      - task: dagster:test
+      - task: prefect:test
+      - task: airflow:test
+
+  dbt:
+    desc: "Run dbt against one orchestrator's warehouse, e.g. `task dbt -- dagster build`"
+    dir: shared
+    requires:
+      vars: [CLI_ARGS]
+    vars:
+      PROJECT: '{{index (splitList " " .CLI_ARGS) 0}}'
+      ARGS: '{{rest (splitList " " .CLI_ARGS) | join " "}}'
+    env:
+      DUCKDB_PATH: "{{.ROOT_DIR}}/projects/{{.PROJECT}}/data/warehouse.duckdb"
+      DBT_PROFILES_DIR: "{{.ROOT_DIR}}/shared/dbt"
+    cmds:
+      - uv run --with dbt-duckdb dbt {{.ARGS}} --project-dir dbt --target-path ../projects/{{.PROJECT}}/data/dbt-target-manual
+
+  query:
+    desc: "Run read-only SQL against a warehouse, e.g. `task query P=prefect -- \"select * from main_gold.mart_inventory limit 5\"`"
+    requires:
+      vars: [P, CLI_ARGS]
+    cmds:
+      # CLI_ARGS arrives already shell-quoted by Task, so it is NOT wrapped in quotes here.
+      - uv run --project shared python -c "import duckdb, sys; print(duckdb.connect(sys.argv[1], read_only=True).sql(sys.argv[2]))" "projects/{{.P}}/data/warehouse.duckdb" {{.CLI_ARGS}}

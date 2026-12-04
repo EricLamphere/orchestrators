@@ -1,0 +1,81 @@
+# Dagster project tasks. Run `task --list` to see them all.
+version: "3"
+
+vars:
+  PORT: '{{.DAGSTER_PORT | default "3000"}}'
+  SERVICE: "{{.TASKFILE_DIR}}/../../scripts/service.sh"
+  MODULE: retail_dagster.definitions
+
+env:
+  DAGSTER_HOME: "{{.TASKFILE_DIR}}/.dagster"
+  RETAIL_DATA_DIR: "{{.TASKFILE_DIR}}/data"
+  RETAIL_DUCKDB_PATH: "{{.TASKFILE_DIR}}/data/warehouse.duckdb"
+  DUCKDB_PATH: "{{.TASKFILE_DIR}}/data/warehouse.duckdb"
+  DBT_PROFILES_DIR: "{{.TASKFILE_DIR}}/../../shared/dbt"
+  RUN_DIR: "{{.TASKFILE_DIR}}/.run"
+
+tasks:
+  setup:
+    desc: Create .venv (if missing) and install/refresh dependencies
+    cmds:
+      - uv sync
+      - test -d ../../shared/dbt/dbt_packages || uv run dbt deps --project-dir ../../shared/dbt
+
+  start:
+    desc: Start the Dagster UI + daemon in the background (http://127.0.0.1:{{.PORT}})
+    deps: [setup]
+    status:
+      - "{{.SERVICE}} status dagster | grep -q running"
+    cmds:
+      - "{{.SERVICE}} port-free {{.PORT}}"
+      - "{{.SERVICE}} start dagster -- uv run dagster dev -m {{.MODULE}} -h 127.0.0.1 -p {{.PORT}}"
+      - "{{.SERVICE}} wait-http http://127.0.0.1:{{.PORT}}/server_info 180"
+      - echo "Dagster is up at http://127.0.0.1:{{.PORT}}"
+
+  stop:
+    desc: Stop the Dagster UI + daemon
+    cmds:
+      - "{{.SERVICE}} stop dagster"
+
+  restart:
+    desc: Stop then start
+    cmds:
+      - task: stop
+      - task: start
+
+  status:
+    desc: Is Dagster running?
+    cmds:
+      - "{{.SERVICE}} status dagster"
+
+  logs:
+    desc: Follow the Dagster server log
+    cmds:
+      - tail -n 100 -f .run/dagster.log
+
+  test:
+    desc: Run the test suite (includes an end-to-end dbt run)
+    deps: [setup]
+    cmds:
+      - uv run pytest {{.CLI_ARGS}}
+
+  validate:
+    desc: Check that the code location loads
+    deps: [setup]
+    cmds:
+      - uv run dagster definitions validate -m {{.MODULE}}
+
+  ingest:
+    desc: "Materialize the ingestion assets for one day, e.g. `task ingest -- 2026-12-01`"
+    deps: [setup]
+    requires:
+      vars: [CLI_ARGS]
+    cmds:
+      - uv run dagster asset materialize -m {{.MODULE}} --select 'group:ingestion' --partition {{.CLI_ARGS}}
+
+  clean:
+    desc: Delete local data and run history (keeps .dagster/dagster.yaml)
+    prompt: This deletes data/ and Dagster run history. Continue?
+    cmds:
+      - rm -rf data .run
+      - find .dagster -mindepth 1 ! -name dagster.yaml -exec rm -rf {} +

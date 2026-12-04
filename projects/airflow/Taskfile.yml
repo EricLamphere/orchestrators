@@ -1,0 +1,125 @@
+# Airflow project tasks. Run `task --list` to see them all.
+#
+# Airflow is not installed with `uv sync` like the other projects: it must be
+# installed against its official constraints file, so `setup` uses `uv pip`.
+version: "3"
+
+vars:
+  # Not Airflow's usual 8080, which is a very commonly taken port.
+  PORT: '{{.AIRFLOW_PORT | default "8085"}}'
+  SERVICE: "{{.TASKFILE_DIR}}/../../scripts/service.sh"
+  AIRFLOW: "{{.TASKFILE_DIR}}/.venv/bin/airflow"
+  CONSTRAINTS: constraints/constraints-3.4.0-py3.12.txt
+
+env:
+  AIRFLOW_HOME: "{{.TASKFILE_DIR}}/.airflow"
+  AIRFLOW__CORE__DAGS_FOLDER: "{{.TASKFILE_DIR}}/dags"
+  AIRFLOW__CORE__LOAD_EXAMPLES: "False"
+  AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS: "True" # local dev: no login screen
+  AIRFLOW__API__PORT: "{{.PORT}}"
+  AIRFLOW__API__HOST: "127.0.0.1"
+  AIRFLOW__DAG_PROCESSOR__REFRESH_INTERVAL: "30" # pick up new DAG files quickly
+  AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: "True"
+  # macOS: avoid crashes when Airflow forks worker processes
+  OBJC_DISABLE_INITIALIZE_FORK_SAFETY: "YES"
+  NO_PROXY: "*"
+  RETAIL_DATA_DIR: "{{.TASKFILE_DIR}}/data"
+  RETAIL_DUCKDB_PATH: "{{.TASKFILE_DIR}}/data/warehouse.duckdb"
+  DUCKDB_PATH: "{{.TASKFILE_DIR}}/data/warehouse.duckdb"
+  DBT_PROFILES_DIR: "{{.TASKFILE_DIR}}/../../shared/dbt"
+  RUN_DIR: "{{.TASKFILE_DIR}}/.run"
+
+tasks:
+  setup:
+    desc: Create .venv (Airflow) and .dbt-venv (dbt) if missing, and install/refresh dependencies
+    cmds:
+      - test -x .venv/bin/python || uv venv --python 3.12 .venv
+      - uv pip install --quiet --python .venv -r requirements.txt --constraint {{.CONSTRAINTS}}
+      - test -x .dbt-venv/bin/python || uv venv --python 3.12 .dbt-venv
+      - uv pip install --quiet --python .dbt-venv -r requirements-dbt.txt
+      - test -d ../../shared/dbt/dbt_packages || .dbt-venv/bin/dbt deps --project-dir ../../shared/dbt
+
+  init-db:
+    internal: true
+    cmds:
+      - "{{.AIRFLOW}} db migrate"
+      - "{{.AIRFLOW}} pools set duckdb 1 'DuckDB allows one writer at a time'"
+
+  start:
+    desc: Start Airflow (API server/UI, scheduler, DAG processor, triggerer) at http://127.0.0.1:{{.PORT}}
+    deps: [setup]
+    status:
+      - "{{.SERVICE}} status airflow | grep -q running"
+    cmds:
+      - "{{.SERVICE}} port-free {{.PORT}}"
+      - task: init-db
+      # `standalone` launches its components as `airflow ...` sub-processes, so the
+      # venv's bin/ must be on PATH.
+      - "{{.SERVICE}} start airflow -- env PATH={{.TASKFILE_DIR}}/.venv/bin:$PATH {{.AIRFLOW}} standalone"
+      - "{{.SERVICE}} wait-http http://127.0.0.1:{{.PORT}}/api/v2/monitor/health 180"
+      - echo "Airflow is up at http://127.0.0.1:{{.PORT}}"
+
+  stop:
+    desc: Stop all Airflow processes
+    cmds:
+      - "{{.SERVICE}} stop airflow"
+
+  restart:
+    desc: Stop then start
+    cmds:
+      - task: stop
+      - task: start
+
+  status:
+    desc: Is Airflow running?
+    cmds:
+      - "{{.SERVICE}} status airflow"
+
+  logs:
+    desc: Follow the Airflow standalone log
+    cmds:
+      - tail -n 100 -f .run/airflow.log
+
+  test:
+    desc: Run the test suite (DAG integrity + task logic)
+    deps: [setup]
+    cmds:
+      - .venv/bin/pytest {{.CLI_ARGS}}
+
+  dags:
+    desc: List DAGs and any import errors
+    deps: [setup]
+    cmds:
+      - "{{.AIRFLOW}} dags list"
+      - "{{.AIRFLOW}} dags list-import-errors"
+
+  unpause:
+    desc: Unpause the retail DAGs (retail_daily will catch up from RETAIL_START_DATE)
+    cmds:
+      # Parse the DAG files into the DB now, in case the DAG processor hasn't yet.
+      - "{{.AIRFLOW}} dags reserialize"
+      - "{{.AIRFLOW}} dags unpause retail_daily"
+      - "{{.AIRFLOW}} dags unpause retail_kpi_report"
+
+  trigger:
+    desc: "Trigger retail_daily for one logical date, e.g. `task trigger -- 2026-12-01`"
+    requires:
+      vars: [CLI_ARGS]
+    cmds:
+      - "{{.AIRFLOW}} dags trigger retail_daily --logical-date {{.CLI_ARGS}}T00:00:00+00:00"
+
+  backfill:
+    desc: "Backfill a date range, e.g. `task backfill -- 2026-11-01 2026-11-07`"
+    requires:
+      vars: [CLI_ARGS]
+    vars:
+      START: '{{index (splitList " " .CLI_ARGS) 0}}'
+      END: '{{index (splitList " " .CLI_ARGS) 1}}'
+    cmds:
+      - "{{.AIRFLOW}} backfill create --dag-id retail_daily --from-date {{.START}} --to-date {{.END}} --reprocess-behavior completed"
+
+  clean:
+    desc: Delete local data and the Airflow metadata DB
+    prompt: This deletes data/ and .airflow/ (run history). Continue?
+    cmds:
+      - rm -rf data .run .airflow

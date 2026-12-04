@@ -1,0 +1,11 @@
+# Shared dbt profile used by all three orchestrators.
+#
+# Each orchestrator points DUCKDB_PATH at its *own* warehouse file so they never
+# fight over DuckDB's single-writer lock. See docs/architecture.md.
+duckdb_dbt:
+  target: "{{ env_var('DBT_TARGET', 'local') }}"
+  outputs:
+    local:
+      type: duckdb
+      path: "{{ env_var('DUCKDB_PATH') }}"
+      threads: 4

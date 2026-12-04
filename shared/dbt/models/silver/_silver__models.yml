@@ -1,0 +1,480 @@
+version: 2
+
+models:
+  - name: int_sales_enriched
+    description: >
+      Enriched sales transactions joined with product and customer dimensions.
+      Computes net_amount_dollars, gross_margin_dollars, and fiscal_quarter.
+      Materialized as incremental using delete+insert on order_id.
+    config:
+      materialized: incremental
+    meta:
+      freshness:
+        loaded_at_field: order_ts
+        warn_after: {count: 1, period: day}
+        error_after: {count: 3, period: day}
+    columns:
+      - name: sales_sk
+        description: "MD5 surrogate key derived from order_id."
+        data_type: varchar
+        data_tests:
+          - unique
+          - not_null
+      - name: order_id
+        description: "Source order identifier."
+        data_type: varchar
+        data_tests:
+          - unique
+          - not_null
+      - name: customer_id
+        description: "Customer who placed the order."
+        data_type: varchar
+        data_tests:
+          - not_null
+      - name: product_id
+        description: "Product ordered."
+        data_type: varchar
+        data_tests:
+          - not_null
+      - name: order_ts
+        description: "Order timestamp (UTC)."
+        data_type: timestamp
+        data_tests:
+          - not_null
+      - name: loaded_at
+        description: "When the source row was loaded into the warehouse; drives incremental processing."
+        data_type: timestamp
+      - name: order_date
+        description: "Calendar date of the order."
+        data_type: date
+        data_tests:
+          - not_null
+      - name: quantity
+        description: "Units ordered."
+        data_type: integer
+        data_tests:
+          - not_null
+      - name: unit_price_dollars
+        description: "Listed unit price in USD."
+        data_type: double
+        data_tests:
+          - not_null
+      - name: discount_dollars
+        description: "Total discount applied in USD."
+        data_type: double
+      - name: gross_amount_dollars
+        description: "Total pre-discount order value (quantity × unit_price_dollars)."
+        data_type: double
+        data_tests:
+          - not_null
+      - name: net_amount_dollars
+        description: "Order revenue after discount (gross_amount - discount)."
+        data_type: double
+        data_tests:
+          - not_null
+      - name: gross_margin_dollars
+        description: "Net revenue minus total product cost."
+        data_type: double
+      - name: channel
+        description: "Sales channel (web, mobile, store)."
+        data_type: varchar
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [web, mobile, store]
+      - name: store_id
+        description: "Store identifier."
+        data_type: varchar
+        data_tests:
+          - not_null
+      - name: category
+        description: "Product category."
+        data_type: varchar
+      - name: subcategory
+        description: "Product subcategory."
+        data_type: varchar
+      - name: cost_dollars
+        description: "Unit cost at time of sale."
+        data_type: double
+      - name: list_price_dollars
+        description: "Standard retail price of the product in USD."
+        data_type: double
+      - name: loyalty_tier
+        description: "Customer loyalty tier at time of order."
+        data_type: varchar
+      - name: country
+        description: "Customer country."
+        data_type: varchar
+      - name: fiscal_quarter
+        description: "Fiscal quarter label (e.g., FY2025-Q2) based on February fiscal year start."
+        data_type: varchar
+        data_tests:
+          - not_null
+
+  - name: int_customer_orders
+    description: >
+      Customer-grain aggregation combining stg_customers with order history
+      from int_sales_enriched. Includes lifetime revenue, order count, and
+      first/last order dates. Customers with no orders are retained via left join.
+    config:
+      contract:
+        enforced: true
+    meta:
+      freshness:
+        loaded_at_field: last_order_date
+        warn_after: {count: 1, period: day}
+        error_after: {count: 3, period: day}
+    columns:
+      - name: customer_id
+        description: "Unique customer identifier."
+        data_type: varchar
+        data_tests:
+          - unique
+          - not_null
+      - name: first_name
+        description: "Customer first name (trimmed)."
+        data_type: varchar
+        data_tests:
+          - not_null
+      - name: last_name
+        description: "Customer last name (trimmed)."
+        data_type: varchar
+        data_tests:
+          - not_null
+      - name: email
+        description: "Normalized customer email."
+        data_type: varchar
+        data_tests:
+          - not_null
+        tags: [pii]
+      - name: signup_date
+        description: "Date the customer created their account."
+        data_type: date
+        data_tests:
+          - not_null
+      - name: country
+        description: "ISO 3166-1 alpha-2 country code (uppercase)."
+        data_type: varchar
+        data_tests:
+          - not_null
+      - name: loyalty_tier
+        description: "Customer loyalty tier."
+        data_type: varchar
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [bronze, silver, gold, platinum]
+      - name: orders_count
+        description: "Total number of distinct orders placed by the customer."
+        data_type: bigint
+        data_tests:
+          - not_null
+      - name: lifetime_net_revenue
+        description: "Sum of net_amount_dollars across all orders."
+        data_type: double
+        data_tests:
+          - not_null
+      - name: total_units_purchased
+        description: "Total units purchased across all orders."
+        data_type: hugeint
+        data_tests:
+          - not_null
+      - name: first_order_date
+        description: "Date of the customer's first order."
+        data_type: date
+      - name: last_order_date
+        description: "Date of the customer's most recent order."
+        data_type: date
+      - name: avg_order_value
+        description: "Average net order value (null for customers with zero orders)."
+        data_type: double
+
+  - name: int_inventory_movements
+    description: >
+      Inventory snapshot data enriched with movement direction using LAG window
+      functions. Tracks unit changes period over period per store and product.
+      Surrogate key is derived from snapshot_date, store_id, and product_id.
+    meta:
+      freshness:
+        loaded_at_field: snapshot_date
+        warn_after: {count: 32, period: day}
+        error_after: {count: 62, period: day}
+    columns:
+      - name: inventory_sk
+        description: "MD5 surrogate key from (snapshot_date, store_id, product_id)."
+        data_type: varchar
+        data_tests:
+          - unique
+          - not_null
+      - name: snapshot_date
+        description: "Date of the inventory snapshot."
+        data_type: date
+        data_tests:
+          - not_null
+      - name: store_id
+        description: "Store location."
+        data_type: varchar
+        data_tests:
+          - not_null
+      - name: product_id
+        description: "Product being tracked."
+        data_type: varchar
+        data_tests:
+          - not_null
+      - name: on_hand_units
+        description: "Units in stock at snapshot date."
+        data_type: integer
+        data_tests:
+          - not_null
+      - name: reorder_point
+        description: "Level at which reorder should be triggered."
+        data_type: integer
+        data_tests:
+          - not_null
+      - name: safety_stock
+        description: "Minimum buffer stock."
+        data_type: integer
+        data_tests:
+          - not_null
+      - name: is_below_reorder
+        description: "True when on_hand_units < reorder_point."
+        data_type: boolean
+        data_tests:
+          - not_null
+      - name: prev_on_hand_units
+        description: "on_hand_units from the prior snapshot period for this store/product combination."
+        data_type: integer
+      - name: unit_delta
+        description: "Change in on_hand_units since the prior snapshot (0 for first record)."
+        data_type: integer
+        data_tests:
+          - not_null
+      - name: movement_type
+        description: "Classification of inventory change direction."
+        data_type: varchar
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [initial, replenishment, sale_or_shrink, flat]
+
+  - name: int_ga_sessions_cleaned
+    description: >
+      Cleaned and enriched GA session data. Adds traffic_category classification,
+      bounce flag, session duration bucket, and known-customer indicator.
+    meta:
+      freshness:
+        loaded_at_field: session_date
+        warn_after: {count: 1, period: day}
+        error_after: {count: 3, period: day}
+    columns:
+      - name: session_id
+        description: "Unique session identifier."
+        data_type: varchar
+        data_tests:
+          - unique
+          - not_null
+      - name: customer_id
+        description: "Authenticated customer ID; null for anonymous sessions."
+        data_type: varchar
+      - name: session_start_ts
+        description: "Session start timestamp (UTC)."
+        data_type: timestamp
+        data_tests:
+          - not_null
+      - name: session_date
+        description: "Calendar date of the session."
+        data_type: date
+        data_tests:
+          - not_null
+      - name: source
+        description: "Traffic source (e.g., google, facebook, direct)."
+        data_type: varchar
+        data_tests:
+          - not_null
+      - name: medium
+        description: "Traffic medium (e.g., organic, cpc, email)."
+        data_type: varchar
+        data_tests:
+          - not_null
+      - name: campaign
+        description: "UTM campaign name; '(not set)' when no campaign was tagged."
+        data_type: varchar
+        data_tests:
+          - not_null
+      - name: device_category
+        description: "Device type used during the session."
+        data_type: varchar
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [desktop, mobile, tablet]
+      - name: page_views
+        description: "Number of pages viewed in the session."
+        data_type: integer
+        data_tests:
+          - not_null
+      - name: session_duration_sec
+        description: "Total session length in seconds."
+        data_type: integer
+        data_tests:
+          - not_null
+      - name: converted
+        description: "True if the session resulted in a purchase."
+        data_type: boolean
+        data_tests:
+          - not_null
+      - name: is_known_customer
+        description: "True when customer_id is present (authenticated session)."
+        data_type: boolean
+        data_tests:
+          - not_null
+      - name: is_bounced
+        description: "True when page_views <= 1."
+        data_type: boolean
+        data_tests:
+          - not_null
+      - name: session_duration_bucket
+        description: "Bucketed session length (under_1m, 1_to_5m, over_5m)."
+        data_type: varchar
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [under_1m, 1_to_5m, over_5m]
+      - name: traffic_category
+        description: "Classified traffic source (paid, organic, email, direct, referral, other)."
+        data_type: varchar
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [paid, organic, email, direct, referral, other]
+
+  - name: int_product_dimensions
+    description: >
+      Ephemeral product lookup enriched with price_tier bucket and margin_dollars.
+      Used as an inline CTE in gold mart models; never persisted to the warehouse.
+    config:
+      materialized: ephemeral
+    columns:
+      - name: product_id
+        description: "Unique product identifier."
+        data_type: varchar
+      - name: sku
+        description: "Stock-keeping unit code."
+        data_type: varchar
+      - name: product_name
+        description: "Human-readable product name."
+        data_type: varchar
+      - name: category
+        description: "Product category."
+        data_type: varchar
+      - name: subcategory
+        description: "Product subcategory."
+        data_type: varchar
+      - name: list_price_dollars
+        description: "Retail price in USD."
+        data_type: double
+      - name: cost_dollars
+        description: "Unit cost in USD."
+        data_type: double
+      - name: supplier_id
+        description: "Vendor supplying this product."
+        data_type: varchar
+      - name: is_active
+        description: "True if the product is currently available."
+        data_type: boolean
+      - name: margin_dollars
+        description: "Gross margin per unit (list_price - cost)."
+        data_type: double
+      - name: price_tier
+        description: "Price bucket: low (<$25), mid ($25-$99), high (>=$100)."
+        data_type: varchar
+
+semantic_models:
+  - name: customer_orders
+    description: A semantic layer for analyzing customer behavior, revenue, and order patterns across geographic regions and loyalty tiers.
+    model: ref('int_customer_orders')
+    defaults:
+      agg_time_dimension: first_order_date
+    entities:
+      - name: customer
+        type: primary
+        expr: customer_id
+    dimensions:
+      - name: first_order_date
+        type: time
+        type_params:
+          time_granularity: day
+      - name: last_order_date
+        type: time
+        type_params:
+          time_granularity: day
+      - name: first_name
+        type: categorical
+      - name: last_name
+        type: categorical
+    measures:
+      - name: customer_orders_customer_count
+        description: Total number of unique customers in the dataset.
+        agg: count
+        expr: customer_id
+      - name: orders_count
+        description: Total number of distinct orders placed by customers.
+        agg: sum
+        expr: orders_count
+      - name: customer_orders_lifetime_net_revenue
+        description: Total lifetime net revenue generated by customers.
+        agg: sum
+        expr: lifetime_net_revenue
+      - name: total_units_purchased
+        description: Total units purchased across all customer orders.
+        agg: sum
+        expr: total_units_purchased
+      - name: avg_order_value
+        description: Average net order value per customer.
+        agg: average
+        expr: avg_order_value
+
+metrics:
+  - name: customer_orders_customer_count
+    label: Total Customers
+    description: The total number of unique customers in the system.
+    type: simple
+    type_params:
+      measure: customer_orders_customer_count
+  - name: orders_count
+    label: Total Orders
+    description: The aggregate count of all orders placed by customers.
+    type: simple
+    type_params:
+      measure: orders_count
+  - name: customer_orders_lifetime_net_revenue
+    label: Total Lifetime Revenue
+    description: The sum of all net revenue generated by customers over their lifetime.
+    type: simple
+    type_params:
+      measure: customer_orders_lifetime_net_revenue
+  - name: total_units_purchased
+    label: Total Units Sold
+    description: The cumulative number of units purchased by all customers.
+    type: simple
+    type_params:
+      measure: total_units_purchased
+  - name: avg_order_value
+    label: Average Order Value
+    description: The mean net order value per customer.
+    type: simple
+    type_params:
+      measure: avg_order_value
+  - name: customer_orders_lifetime_net_revenue_per_customer_order
+    label: Revenue Per Order
+    description: The average revenue generated per order, calculated as total lifetime revenue divided by total order count.
+    type: ratio
+    type_params:
+      numerator: customer_orders_lifetime_net_revenue
+      denominator: orders_count

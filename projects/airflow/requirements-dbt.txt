@@ -1,0 +1,4 @@
+# dbt lives in its OWN virtualenv (.dbt-venv). Airflow's constraints pin many
+# libraries dbt also needs, and the two regularly conflict; Cosmos is designed
+# to call a dbt executable from a separate venv for exactly this reason.
+dbt-duckdb>=1.10

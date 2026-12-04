@@ -1,0 +1,100 @@
+# Prefect project tasks. Run `task --list` to see them all.
+version: "3"
+
+vars:
+  PORT: '{{.PREFECT_PORT | default "4200"}}'
+  SERVICE: "{{.TASKFILE_DIR}}/../../scripts/service.sh"
+
+env:
+  PREFECT_HOME: "{{.TASKFILE_DIR}}/.prefect"
+  PREFECT_API_URL: "http://127.0.0.1:{{.PORT}}/api"
+  PREFECT_SERVER_ANALYTICS_ENABLED: "false"
+  PREFECT_UI_URL: "http://127.0.0.1:{{.PORT}}"
+  RETAIL_DATA_DIR: "{{.TASKFILE_DIR}}/data"
+  RETAIL_DUCKDB_PATH: "{{.TASKFILE_DIR}}/data/warehouse.duckdb"
+  DUCKDB_PATH: "{{.TASKFILE_DIR}}/data/warehouse.duckdb"
+  DBT_PROFILES_DIR: "{{.TASKFILE_DIR}}/../../shared/dbt"
+  RUN_DIR: "{{.TASKFILE_DIR}}/.run"
+
+tasks:
+  setup:
+    desc: Create .venv (if missing) and install/refresh dependencies
+    cmds:
+      - uv sync
+      - test -d ../../shared/dbt/dbt_packages || uv run dbt deps --project-dir ../../shared/dbt
+
+  start:
+    desc: Start the Prefect server + the deployment runner (http://127.0.0.1:{{.PORT}})
+    deps: [setup]
+    status:
+      - "{{.SERVICE}} status prefect-server | grep -q running"
+    cmds:
+      - "{{.SERVICE}} port-free {{.PORT}}"
+      - "{{.SERVICE}} start prefect-server -- uv run prefect server start --host 127.0.0.1 --port {{.PORT}}"
+      - "{{.SERVICE}} wait-http http://127.0.0.1:{{.PORT}}/api/health 120"
+      # One-slot global concurrency limit that guards DuckDB writes (see common.py).
+      - uv run prefect global-concurrency-limit inspect duckdb >/dev/null 2>&1 || uv run prefect global-concurrency-limit create duckdb --limit 1
+      - "{{.SERVICE}} start prefect-serve -- uv run python -m retail_prefect.serve"
+      - echo "Prefect is up at http://127.0.0.1:{{.PORT}}"
+
+  stop:
+    desc: Stop the deployment runner and the Prefect server
+    cmds:
+      - "{{.SERVICE}} stop prefect-serve"
+      - "{{.SERVICE}} stop prefect-server"
+
+  restart:
+    desc: Stop then start
+    cmds:
+      - task: stop
+      - task: start
+
+  status:
+    desc: Are the Prefect processes running?
+    cmds:
+      - "{{.SERVICE}} status prefect-server"
+      - "{{.SERVICE}} status prefect-serve"
+
+  logs:
+    desc: Follow the deployment runner log (flow run output lands here)
+    cmds:
+      - tail -n 100 -f .run/prefect-serve.log
+
+  test:
+    desc: Run the test suite (includes an end-to-end dbt run)
+    deps: [setup]
+    cmds:
+      - uv run pytest {{.CLI_ARGS}}
+
+  run:
+    desc: "Trigger the daily pipeline deployment, e.g. `task run -- 2026-12-01` (needs `task start`)"
+    deps: [setup]
+    requires:
+      vars: [CLI_ARGS]
+    cmds:
+      - uv run prefect deployment run retail-daily-pipeline/daily -p batch_date={{.CLI_ARGS}}
+
+  backfill:
+    desc: "Trigger a backfill deployment run, e.g. `task backfill -- 2026-11-01 2026-11-07`"
+    deps: [setup]
+    requires:
+      vars: [CLI_ARGS]
+    vars:
+      START: '{{index (splitList " " .CLI_ARGS) 0}}'
+      END: '{{index (splitList " " .CLI_ARGS) 1}}'
+    cmds:
+      - uv run prefect deployment run retail-backfill/manual -p start_date={{.START}} -p end_date={{.END}}
+
+  weather:
+    desc: "Trigger the weather showcase flow, e.g. `task weather -- 2026-12-01`"
+    deps: [setup]
+    requires:
+      vars: [CLI_ARGS]
+    cmds:
+      - uv run prefect deployment run weather-ingestion/daily -p batch_date={{.CLI_ARGS}}
+
+  clean:
+    desc: Delete local data and Prefect history
+    prompt: This deletes data/ and .prefect/ (run history). Continue?
+    cmds:
+      - rm -rf data .run .prefect

@@ -1,0 +1,17 @@
+product_id,sku,product_name,category,subcategory,list_price_cents,cost_cents,supplier_id,is_active
+SKU-101,SKU-101,Classic Cotton Tee,apparel,tops,2499,900,SUP-01,true
+SKU-203,SKU-203,Running Shoes Pro,footwear,athletic,8999,4200,SUP-02,true
+SKU-310,SKU-310,Smart Home Hub,electronics,home,15999,8500,SUP-03,true
+SKU-415,SKU-415,Stainless Water Bottle,accessories,drinkware,4999,1500,SUP-01,true
+SKU-520,SKU-520,Wireless Earbuds,electronics,audio,12999,6000,SUP-03,true
+SKU-630,SKU-630,Yoga Mat Pro,sports,fitness,3999,1400,SUP-02,true
+SKU-999,SKU-999,Discontinued Hoodie,apparel,tops,5999,2500,SUP-01,false
+SKU-112,SKU-112,Fleece Joggers,apparel,bottoms,4499,1700,SUP-01,true
+SKU-118,SKU-118,Rain Shell Jacket,apparel,outerwear,11999,5200,SUP-04,true
+SKU-215,SKU-215,Trail Hiking Boots,footwear,outdoor,13999,6400,SUP-02,true
+SKU-222,SKU-222,Everyday Sneakers,footwear,casual,6999,2900,SUP-02,true
+SKU-318,SKU-318,Fitness Tracker Band,electronics,wearables,7999,3600,SUP-03,true
+SKU-421,SKU-421,Canvas Backpack,accessories,bags,5999,2100,SUP-04,true
+SKU-427,SKU-427,Insulated Lunch Box,accessories,drinkware,2999,1000,SUP-01,true
+SKU-635,SKU-635,Adjustable Dumbbells,sports,strength,19999,9800,SUP-05,true
+SKU-641,SKU-641,Resistance Band Set,sports,fitness,1999,600,SUP-05,true

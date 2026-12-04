@@ -1,0 +1,10 @@
+# Airflow's own environment. Installed WITH the official constraints file
+# (constraints/), which pins every transitive dependency to a combination the
+# Airflow team has tested. Never `pip install apache-airflow` without it.
+apache-airflow==3.4.0
+astronomer-cosmos>=1.10
+-e ../../shared
+
+# test tooling
+pytest
+pytest-cov

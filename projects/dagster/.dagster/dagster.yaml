@@ -1,0 +1,11 @@
+# Instance config for local development. DAGSTER_HOME points at this folder
+# (set in the Taskfile), so run history lives in .dagster/ next to the project.
+
+concurrency:
+  pools:
+    # Every op tagged `pool="duckdb"` shares one slot: DuckDB allows only one
+    # writer process at a time, so this keeps concurrent runs from colliding.
+    default_limit: 1
+
+telemetry:
+  enabled: false
